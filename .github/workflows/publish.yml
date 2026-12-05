@@ -17,9 +17,6 @@ concurrency:
 jobs:
   publish:
     runs-on: ubuntu-latest
-    env:
-      NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-      NPM_TOKEN_SECRET: ${{ secrets.NPM_TOKEN }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -32,6 +29,8 @@ jobs:
           node-version: 22.19.0
           cache: pnpm
           registry-url: https://registry.npmjs.org
+      - name: Install npm with OIDC support
+        run: npm install --global npm@11.19.1
       - run: pnpm install --frozen-lockfile
       - run: pnpm run check
 
@@ -49,17 +48,16 @@ jobs:
           exists=false
           npm view "$name@$version" version >/dev/null 2>&1 && exists=true
           publish=false
-          if [[ "$changed" == true && "$exists" == false && -n "$NPM_TOKEN_SECRET" ]]; then publish=true; fi
+          if [[ "$changed" == true && "$exists" == false ]]; then publish=true; fi
           echo "name=$name" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "publish=$publish" >> "$GITHUB_OUTPUT"
           if [[ "$changed" == false ]]; then echo "Version did not change; skipping publish."; fi
           if [[ "$exists" == true ]]; then echo "$name@$version already exists; skipping publish."; fi
-          if [[ -z "$NPM_TOKEN_SECRET" ]]; then echo "NPM_TOKEN is not configured; skipping publish."; fi
 
       - name: Publish package
         if: steps.release.outputs.publish == 'true'
-        run: pnpm publish --no-git-checks --provenance
+        run: npm publish --access public --provenance
 
       - name: Create tag and GitHub release
         if: steps.release.outputs.publish == 'true'
