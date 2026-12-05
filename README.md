@@ -26,7 +26,7 @@ Browser -> public Auth Proxy -> authenticated -> 127.0.0.1:<random> Harness WebS
 - 代理只接受 loopback Harness 上游，并把通过认证的上游 Host 与 Origin 改写为 loopback authority，使 Harness 的本机敏感 RPC 在认证后可用。
 - HTTP 与 HTTPS 都可以使用。插件不会强制 TLS；`secureCookie` 由部署者选择。
 
-当前兼容基线为 DeepSeek Harness `0.1.x`（`@deepseek-ai/dsh-host-webserver >=0.1.0-rc.2`）。旧 `0.0.x` WebServer 使用不同的服务名，不在支持范围内。
+`0.5.0` 支持 DeepSeek Harness `0.2.2-rc.5` 和 `0.2.3-alpha.3`。请先升级 Harness，再更新插件并重启 `dsh web`。较旧的 Harness 用户请保留现有兼容版本，不要直接更新到 `@latest`。
 
 ## 安装与启动
 
@@ -43,7 +43,7 @@ dsh plugin --profile web add deepseek-harness-auth@latest
 如果需要固定版本，避免以后意外升级：
 
 ```bash
-dsh plugin --profile web add deepseek-harness-auth@0.4.0
+dsh plugin --profile web add deepseek-harness-auth@0.5.0
 ```
 
 安装完成后初始化账号并启动 Web 模式：
@@ -60,7 +60,7 @@ dsh web
 适合测试尚未发布到 npm 的提交。建议锁定 tag 或完整 commit SHA，避免仓库后续更新改变实际安装内容：
 
 ```bash
-dsh plugin --profile web add github:taichuy/deepseek-harness-auth#v0.4.0
+dsh plugin --profile web add github:taichuy/deepseek-harness-auth#v0.5.0
 # 或：github:taichuy/deepseek-harness-auth#<完整 commit SHA>
 ```
 
@@ -118,7 +118,7 @@ dsh plugin --profile web add deepseek-harness-auth@latest
 切换回指定版本：
 
 ```bash
-dsh plugin --profile web add deepseek-harness-auth@0.4.0
+dsh plugin --profile web add deepseek-harness-auth@0.5.0
 ```
 
 卸载插件：

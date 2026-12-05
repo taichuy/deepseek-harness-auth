@@ -90,19 +90,22 @@ function coreCookieName(authority: string): string {
   return `dsh-auth-${createHash('sha256').update(authority).digest('base64url')}`
 }
 
-/**
- * Read Harness's per-process browser-login token.
- *
- * `authenticatedUrl` is the only public surface that exposes the token, and the
- * upstream memoizes it per process, so one read serves every request. Returns
- * undefined when the running Harness build offers no such exchange, in which
- * case the proxy leaves index requests alone.
- */
-function coreLaunchToken(ctx: Context): string | undefined {
-  const connection = ctx.get('connection') as { authenticatedUrl?: (baseUrl: string) => string } | undefined
-  if (typeof connection?.authenticatedUrl !== 'function') return undefined
+/** Read the loopback login URL from either supported Harness auth interface. */
+function coreLaunchToken(ctx: Context, port: number): string | undefined {
+  const baseUrl = `http://127.0.0.1:${String(port)}/`
   try {
-    return new URL(connection.authenticatedUrl('http://127.0.0.1')).searchParams.get('token') ?? undefined
+    // 0.2.3's token provider contributes a startup URL instead of exposing
+    // authenticatedUrl on the Connection service. Collect it without logging it.
+    interface EntryUrl { label: string; url: string; open: boolean }
+    const entries: EntryUrl[] = []
+    const emit = ctx.emit as (target: typeof ctx.webServer, event: 'webserver/entry-url', base: string, entries: EntryUrl[]) => void
+    emit.call(ctx, ctx.webServer, 'webserver/entry-url', baseUrl, entries)
+    const connection = ctx.get('connection') as { authenticatedUrl?: (base: string) => string } | undefined
+    const url = entries.find(entry => entry.label === 'dsh web')?.url ?? connection?.authenticatedUrl?.(new URL(baseUrl).origin)
+    if (url === undefined) return undefined
+    const parsed = new URL(url)
+    if (parsed.origin !== new URL(baseUrl).origin || parsed.pathname !== '/') return undefined
+    return parsed.searchParams.get('token') ?? undefined
   } catch {
     return undefined
   }
@@ -112,7 +115,7 @@ function coreLaunchToken(ctx: Context): string | undefined {
  * Upstream path to request instead of the index, or undefined to proxy the
  * request as-is.
  *
- * Harness authenticates the index through a one-shot `/?token=` exchange that
+ * Harness authenticates the index through a `/?token=` exchange that
  * mints its authority-bound cookie, and it only prints that URL to the local
  * console — while this proxy rewrites every upstream Host to the loopback
  * authority, so the printed URL is meaningless from anywhere else. A remote
@@ -336,21 +339,6 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') abortStartup(`publicBaseUrl must use http or https, received ${parsed.protocol}`)
     publicBaseUrl = parsed.href.replace(/\/$/, '')
   }
-  let cachedToken: string | undefined
-  let announcedExchange = false
-  /** Resolve the upstream browser-login token, then reuse it for the process. */
-  const launchToken = (): string | undefined => cachedToken ?? (cachedToken = coreLaunchToken(ctx))
-  // Announce whether the exchange is wired, so a deployment learns it from the
-  // readiness output rather than from the first remote sign-in failing.
-  ctx.inject(['connection'], () => {
-    if (announcedExchange) return
-    announcedExchange = true
-    if (launchToken() === undefined) {
-      ctx.logger.warn(new Error('auth-proxy: the upstream connection service exposes no authenticatedUrl token; a browser that never completed the loopback login will be refused with "dsh web authentication required"'))
-      return
-    }
-    console.log('dsh auth: upstream browser-login exchange available')
-  })
   const server = createServer((req, res) => {
     void (async () => {
       const sourceIp = clientIp(req, trustedProxies)
@@ -512,7 +500,12 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         writeJson(res, 204, undefined, { 'set-cookie': cookie(SESSION_COOKIE, '', { secure: config.secureCookie, maxAge: 0 }) })
         return
       }
-      proxyHttp(req, res, ctx.webServer.port, sourceIp, coreIndexExchange(req, ctx.webServer.port, launchToken))
+      const upstreamPort = ctx.webServer.port
+      if (!upstreamPort) {
+        writeJson(res, 503, { error: 'Harness webserver is not ready' })
+        return
+      }
+      proxyHttp(req, res, upstreamPort, sourceIp, coreIndexExchange(req, upstreamPort, () => coreLaunchToken(ctx, upstreamPort)))
     })().catch((error: unknown) => {
       ctx.logger.warn(error instanceof Error ? error : new Error(String(error)))
       if (res.destroyed || res.writableEnded) return
@@ -538,7 +531,12 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         rejectUpgrade(socket)
         return
       }
-      proxyUpgrade(req, socket, head, ctx.webServer.port, sourceIp, upgradedSockets)
+      const upstreamPort = ctx.webServer.port
+      if (!upstreamPort) {
+        rejectUpgrade(socket, 503, 'Service Unavailable')
+        return
+      }
+      proxyUpgrade(req, socket, head, upstreamPort, sourceIp, upgradedSockets)
     })().catch(() => rejectUpgrade(socket, 400, 'Bad Request'))
   })
 

@@ -2,6 +2,12 @@
 
 All notable changes follow [Semantic Versioning](https://semver.org/).
 
+## 0.5.0 - 2026-12-05
+
+- Support DeepSeek Harness `0.2.2-rc.5` and `0.2.3-alpha.3`, including the token provider's entry URL and the legacy Connection login URL.
+- Restore Account & Security and sign-out with the current Web client APIs. Keep the internal listener on loopback and disable its startup URL and browser launch.
+- Upgrade Harness first, then install `deepseek-harness-auth@latest` in the Web profile and restart. Existing account, IP whitelist, and captcha settings are retained; reinitialization is not required.
+
 ## 0.4.2 - 2026-10-02
 
 - Fail closed on every startup precondition instead of degrading to a Harness warning. Harness treats an optional entry that does not activate as `warning: N entries did not activate` and boots on, so a proxy that merely threw left a profile that looked started: an unresolvable public port kept the old listener answering while the new process reported readiness, and a non-loopback upstream WebServer stayed reachable with nothing in front of it. The proxy now reports the reason and ends the process.

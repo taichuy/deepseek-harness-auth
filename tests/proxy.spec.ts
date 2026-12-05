@@ -32,7 +32,7 @@ function upstreamCookieName(port: number): string {
   return `dsh-auth-${createHash('sha256').update(`127.0.0.1:${String(port)}`).digest('base64url')}`
 }
 
-async function fixture(options: { authenticatedUrlToken?: string } = {}): Promise<{ base: string; store: AuthStateStore; upstream: { host?: string; origin?: string; path?: string }; upstreamPort: number }> {
+async function fixture(options: { exchange?: 'connection' | 'entry-url' } = {}): Promise<{ base: string; store: AuthStateStore; upstream: { host?: string; origin?: string; path?: string }; upstreamPort: number }> {
   const root = await mkdtemp(join(tmpdir(), 'dsh-auth-proxy-'))
   roots.push(root)
   const store = new AuthStateStore(join(root, 'auth'))
@@ -72,10 +72,16 @@ async function fixture(options: { authenticatedUrlToken?: string } = {}): Promis
   const ctx = new Context()
   contexts.push(ctx)
   ctx.provide('webServer', { host: '127.0.0.1', port: address.port } as never)
-  if (options.authenticatedUrlToken !== undefined) {
+  if (options.exchange === 'connection') {
     ctx.provide('connection', {
-      authenticatedUrl: (baseUrl: string) => `${baseUrl}/?token=${options.authenticatedUrlToken ?? ''}`,
+      authenticatedUrl: (baseUrl: string) => `${baseUrl}/?token=test-token`,
     } as never)
+  }
+  if (options.exchange === 'entry-url') {
+    const on = ctx.on as (event: string, listener: (base: string, entries: { label: string; url: string; open: boolean }[]) => void) => () => void
+    on.call(ctx, 'webserver/entry-url', (base, entries) => {
+      entries.push({ label: 'dsh web', url: new URL('?token=test-token', base).href, open: true })
+    })
   }
   await ctx.plugin(AuthCenter, {
     maxAttempts: 6,
@@ -158,8 +164,8 @@ describe('authenticated proxy composition', () => {
     expect(target.upstream.origin).toBe(`http://${target.upstream.host ?? ''}`)
   })
 
-  it('completes the upstream browser-login exchange for an index request that carries no upstream cookie', async () => {
-    const target = await fixture({ authenticatedUrlToken: 'test-token' })
+  it.each(['connection', 'entry-url'] as const)('completes the upstream login exchange using %s', async (exchange) => {
+    const target = await fixture({ exchange })
     const login = await fetch(`${target.base}/auth/login`, {
       method: 'POST',
       body: new URLSearchParams({ username: 'owner', password: 'Correct-Horse-42!', provider: 'password' }),
