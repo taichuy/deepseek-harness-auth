@@ -366,7 +366,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
         return
       }
       if (req.method === 'GET' && url.pathname === '/auth/captcha') {
-        const challenge = ctx.authCenter.createCaptcha()
+        const challenge = ctx.authCenter.createCaptcha(sourceIp)
         res.writeHead(200, {
           'content-type': 'image/svg+xml',
           'cache-control': 'no-store',

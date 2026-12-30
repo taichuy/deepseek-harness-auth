@@ -38,6 +38,7 @@ interface SessionState {
 interface CaptchaState {
   answer: string
   expiresAt: number
+  clientIp?: string | undefined
 }
 
 /** Browser login request accepted by the center. */
@@ -59,6 +60,8 @@ export interface CaptchaChallenge {
 
 const MAX_TRACKED_FAILURES = 10_000
 const MAX_SESSIONS = 10_000
+const MAX_CAPTCHAS = 10_000
+const MAX_CAPTCHAS_PER_IP = 5
 const CAPTCHA_TTL_MS = 2 * 60 * 1000
 
 /** Registry and policy owner for independently mounted authentication providers. */
@@ -75,6 +78,7 @@ export class AuthCenter extends Service {
   private readonly failures = new Map<string, FailureState>()
   private readonly sessions = new Map<string, SessionState>()
   private readonly captchas = new Map<string, CaptchaState>()
+  private readonly captchasByIp = new Map<string, Set<string>>()
 
   constructor(ctx: Context, readonly config: Config) {
     super(ctx, 'authCenter')
@@ -100,12 +104,29 @@ export class AuthCenter extends Service {
   }
 
   /** Create a one-use captcha. The answer is returned only for SVG rendering. */
-  createCaptcha(): CaptchaChallenge {
+  createCaptcha(clientIp?: string): CaptchaChallenge {
     this.prune()
     const id = randomBytes(18).toString('base64url')
     const answer = Array.from({ length: 5 }, () => String(randomInt(0, 10))).join('')
     const expiresAt = Date.now() + CAPTCHA_TTL_MS
-    this.captchas.set(id, { answer, expiresAt })
+    this.captchas.set(id, { answer, expiresAt, clientIp })
+    if (clientIp !== undefined) {
+      let ids = this.captchasByIp.get(clientIp)
+      if (ids === undefined) {
+        ids = new Set<string>()
+        this.captchasByIp.set(clientIp, ids)
+      }
+      ids.add(id)
+      while (ids.size > MAX_CAPTCHAS_PER_IP) {
+        const oldest = ids.values().next().value as string | undefined
+        if (oldest === undefined) break
+        ids.delete(oldest)
+        this.captchas.delete(oldest)
+      }
+    }
+    this.enforceBound(this.captchas, MAX_CAPTCHAS, (evictedId, state) => {
+      this.unlinkCaptchaIp(evictedId, state.clientIp)
+    })
     return { id, answer, expiresAt }
   }
 
@@ -274,8 +295,19 @@ export class AuthCenter extends Service {
   private consumeCaptcha(id: string | undefined, answer: string | undefined): boolean {
     if (id === undefined || answer === undefined) return false
     const challenge = this.captchas.get(id)
-    this.captchas.delete(id)
+    if (challenge !== undefined) {
+      this.captchas.delete(id)
+      this.unlinkCaptchaIp(id, challenge.clientIp)
+    }
     return challenge !== undefined && challenge.expiresAt > Date.now() && challenge.answer === answer.trim()
+  }
+
+  private unlinkCaptchaIp(id: string, clientIp: string | undefined): void {
+    if (clientIp === undefined) return
+    const ids = this.captchasByIp.get(clientIp)
+    if (ids === undefined) return
+    ids.delete(id)
+    if (ids.size === 0) this.captchasByIp.delete(clientIp)
   }
 
   private failureKey(provider: string, clientIp: string, username: string): string {
@@ -292,14 +324,21 @@ export class AuthCenter extends Service {
       if (state.lockedUntil <= now && state.touchedAt + 24 * 60 * 60 * 1000 <= now) this.failures.delete(key)
     }
     for (const [key, state] of this.sessions) if (state.expiresAt <= now) this.sessions.delete(key)
-    for (const [key, state] of this.captchas) if (state.expiresAt <= now) this.captchas.delete(key)
+    for (const [key, state] of this.captchas) {
+      if (state.expiresAt <= now) {
+        this.captchas.delete(key)
+        this.unlinkCaptchaIp(key, state.clientIp)
+      }
+    }
   }
 
-  private enforceBound<T>(map: Map<string, T>, limit: number): void {
+  private enforceBound<T>(map: Map<string, T>, limit: number, onEvict?: (key: string, value: T) => void): void {
     while (map.size > limit) {
       const oldest = map.keys().next().value as string | undefined
       if (oldest === undefined) return
+      const value = map.get(oldest)!
       map.delete(oldest)
+      onEvict?.(oldest, value)
     }
   }
 }

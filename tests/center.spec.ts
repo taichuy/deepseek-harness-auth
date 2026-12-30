@@ -85,4 +85,57 @@ describe('Auth Center', () => {
     expect(await auth.changePassword({ provider: 'password', username: 'owner' }, 'correct', 'new')).toBe('ok')
     expect(await auth.changePassword({ provider: 'missing', username: 'owner' }, 'correct', 'new')).toBe('unsupported')
   })
+
+  it('bounds unconsumed captchas per client IP without evicting other clients', async () => {
+    const { center: auth } = await center({ captchaMode: 'always' })
+    const victim = auth.createCaptcha('198.51.100.10')
+    const attackerChallenges = Array.from({ length: 10 }, () => auth.createCaptcha('203.0.113.99'))
+
+    // Oldest attacker challenge was evicted by the per-IP bound
+    expect(await auth.login({
+      provider: 'password',
+      username: 'owner',
+      password: 'correct',
+      clientIp: '203.0.113.99',
+      captchaId: attackerChallenges[0]!.id,
+      captchaAnswer: attackerChallenges[0]!.answer,
+    })).toEqual({ status: 'captcha-required' })
+
+    // Most recent attacker challenge still works
+    expect(await auth.login({
+      provider: 'password',
+      username: 'owner',
+      password: 'correct',
+      clientIp: '203.0.113.99',
+      captchaId: attackerChallenges.at(-1)!.id,
+      captchaAnswer: attackerChallenges.at(-1)!.answer,
+    })).toMatchObject({ status: 'ok' })
+
+    // Victim's challenge was unaffected by the single-IP flood
+    expect(await auth.login({
+      provider: 'password',
+      username: 'owner',
+      password: 'correct',
+      clientIp: '198.51.100.10',
+      captchaId: victim.id,
+      captchaAnswer: victim.answer,
+    })).toMatchObject({ status: 'ok' })
+  })
+
+  it('enforces a global upper bound on active captcha challenges', async () => {
+    const { center: auth } = await center({ captchaMode: 'always' })
+    const first = auth.createCaptcha()
+    for (let i = 0; i < 10_005; i++) auth.createCaptcha()
+
+    // First challenge should have been evicted once the 10_000 global bound was exceeded
+    expect(await auth.login({
+      provider: 'password',
+      username: 'owner',
+      password: 'correct',
+      clientIp: '203.0.113.4',
+      captchaId: first.id,
+      captchaAnswer: first.answer,
+    })).toEqual({ status: 'captcha-required' })
+  })
+
 })
